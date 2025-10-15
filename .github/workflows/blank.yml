@@ -1,0 +1,71 @@
+name: CI/CD - Azure Functions (.NET) (Src/app/publish)
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  id-token: write
+  deployments: write
+
+jobs:
+  build-and-deploy:
+    runs-on: windows-latest   # or ubuntu-latest
+    env:
+      PUBLISH_PATH: ${{ github.workspace }}/Src/app/publish
+      PROJECT_DIR: ${{ github.workspace }}/Src/app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v3
+        with:
+          dotnet-version: '7.0.x' 
+
+      - name: Prepare publish folder (use existing or build)
+        id: prep
+        run: |
+          echo "Publish path: $PUBLISH_PATH"
+          # If publish folder exists and not empty, use it; otherwise build & publish
+          if [ -d "$PUBLISH_PATH" ] && [ "$(ls -A "$PUBLISH_PATH")" ]; then
+            echo "Using existing publish folder at $PUBLISH_PATH"
+          else
+            echo "Publish folder missing or empty. Attempting to build/publish to $PUBLISH_PATH"
+            # find first csproj in PROJECT_DIR
+            CSPROJ=$(ls "$PROJECT_DIR"/*.csproj 2>/dev/null | head -n1 || true)
+            if [ -z "$CSPROJ" ]; then
+              echo "ERROR: No .csproj found in $PROJECT_DIR" >&2
+              exit 1
+            fi
+            echo "Found project: $CSPROJ"
+            dotnet restore "$CSPROJ"
+            dotnet build "$CSPROJ" -c Release
+            mkdir -p "$PUBLISH_PATH"
+            dotnet publish "$CSPROJ" -c Release -o "$PUBLISH_PATH"
+          fi
+          echo "publish_path=$PUBLISH_PATH" >> $GITHUB_OUTPUT
+
+      - name: Zip publish output
+        run: |
+          P="${{ steps.prep.outputs.publish_path }}"
+          echo "Zipping contents of $P -> $GITHUB_WORKSPACE/functionapp.zip"
+          cd "$P"
+          zip -r "${{ github.workspace }}/functionapp.zip" .
+
+      - name: Azure Login (service principal)
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy to Azure Function App
+        uses: Azure/functions-action@v1
+        with:
+          app-name: '<YOUR_FUNCTION_APP_NAME>'      # <-- replace with your Function App name
+          package: '${{ github.workspace }}/functionapp.zip'
+
+      - name: Post-deploy - URL
+        run: |
+          echo "Deployed. Check: https://<YOUR_FUNCTION_APP_NAME>.azurewebsites.net"
